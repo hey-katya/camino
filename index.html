@@ -912,12 +912,13 @@ if (!RENDER) {
   const label = () => { btn.textContent = on ? '♪ Turn sound off' : '♪ Turn sound on'; };
   const sync = () => { const play = on && !paused && !document.hidden; if (ac) play ? ac.resume() : on && ac.suspend(); if (el) play ? el.play().catch(() => {}) : el.pause(); };
   const lapTime = () => ((walkS / SPEED) % LAP + LAP) % LAP;
-  const start = async () => {
+  const start = async quiet => {
     if (location.protocol === 'file:') throw new Error('open the page through a web server');
-    btn.textContent = '♪ Loading…';
+    if (!quiet) btn.textContent = '♪ Loading…';
     if (!el) try {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-      if (ac.state !== 'running') await ac.resume();
+      if (ac.state !== 'running') await Promise.race([ac.resume(), new Promise(r => setTimeout(r, quiet ? 300 : 3000))]);
+      if (quiet && ac.state !== 'running') throw new Error('autoplay blocked');   // not allowed yet: wait for the first click
       if (!buf) { const r = await fetch(URL_); if (!r.ok) throw new Error('file not found (' + r.status + ')'); buf = await ac.decodeAudioData(await r.arrayBuffer()); }
       if (src) { src.stop(); src = null; }
       gain = ac.createGain(); gain.connect(ac.destination);
@@ -926,7 +927,7 @@ if (!RENDER) {
       t0 = lapTime(); at = ac.currentTime; src.start(0, PAD + t0);       // same second of the lap as the picture
       musicTime = () => on && ac.state === 'running' ? t0 + ac.currentTime - at - (ac.outputLatency || 0) : null;
     } catch (e) {
-      if (/not found/.test(e.message)) throw e;
+      if (/not found|autoplay/.test(e.message)) throw e;
       console.warn('Web Audio failed, using <audio>:', e);
       el = Object.assign(new Audio(URL_), { loop: true });
     }
@@ -942,6 +943,16 @@ if (!RENDER) {
     try { on ? stop() : await start(); label(); } catch (err) { on = false; btn.textContent = '♪ Sound: ' + (err.message || 'blocked by the browser').slice(0, 48); console.error('sound:', err); }
     busy = false; if (e.detail) btn.blur();       // after a mouse click, Space pauses the walk again
   });
+  // Browsers forbid sound before the visitor does something. So: try at once (works if the browser allows it), else start on the first click, key press or touch.
+  let wanted = true; const auto = e => {
+    if (!wanted || on || busy || e.target.id === 'snd') return;
+    if (e.type === 'keydown' && ['Tab', 'Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+    wanted = false; ['pointerdown', 'keydown', 'touchend'].forEach(n => removeEventListener(n, auto, true));
+    busy = true; start().then(label).catch(() => {}).finally(() => { busy = false; });
+  };
+  btn.addEventListener('click', () => { wanted = false; }, true);
+  ['pointerdown', 'keydown', 'touchend'].forEach(n => addEventListener(n, auto, true));
+  start(true).then(() => { wanted = false; label(); }).catch(() => { label(); });
   document.addEventListener('visibilitychange', sync); addEventListener('walkpause', sync);
 }
 
