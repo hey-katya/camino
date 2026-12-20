@@ -20,8 +20,8 @@
   @media (hover:none){.hint{display:none}}
   #snd:focus-visible{outline:2px solid #fff2e8;outline-offset:2px}
   #snd:hover{background:rgba(40,20,30,.65)}
-  html,body{margin:0;height:100%;background:#f0b690;overflow:hidden}
-  canvas{display:block;width:100%;height:100%}
+  html,body{margin:0;height:100%;overscroll-behavior:none;background:#f0b690;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
   .vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 55%,transparent 58%,rgba(70,24,70,.26) 100%)}
   .hint{position:fixed;left:18px;bottom:14px;font:12px/1.4 system-ui,sans-serif;color:rgba(255,242,232,.85);text-shadow:0 1px 4px rgba(0,0,0,.35);letter-spacing:.04em;pointer-events:none}
   .err{position:fixed;inset:0;z-index:30;background:#f0b690;display:none;align-items:center;justify-content:center;font:16px system-ui;color:#4a2a2a;padding:24px;text-align:center}
@@ -900,20 +900,31 @@ function renderPost() {
 let walkS = 0, t = 0, shown = 0, musicTime = null, paused = false, last = performance.now();
 let slow = 0.016, camX = 0, camY = 3, yawS = 0, mx = 0, my = 0;
 addEventListener('keydown', e => { if (e.code !== 'Space' || e.target.id === 'snd') return; e.preventDefault(); if (!e.repeat) { paused = !paused; dispatchEvent(new Event('walkpause')); } });
-addEventListener('pointermove', e => { if (RENDER) return; mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; });
+let tx = 0, ty = 0, drag = null;     // look target: mouse moves it within +-0.5, a finger drag reaches further (+-1.1 across, +-0.7 up/down) and springs back on release
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+addEventListener('pointerdown', e => { if (RENDER || e.pointerType === 'mouse' || e.target.id === 'snd') return; drag = { x: e.clientX, y: e.clientY, mx: tx, my: ty }; });
+addEventListener('pointermove', e => {
+  if (RENDER) return;
+  if (e.pointerType === 'mouse') { tx = e.clientX / innerWidth - 0.5; ty = e.clientY / innerHeight - 0.5; }
+  else if (drag) { tx = clamp(drag.mx + (e.clientX - drag.x) / innerWidth * 2.6, -1.1, 1.1); ty = clamp(drag.my + (e.clientY - drag.y) / innerHeight * 1.8, -0.7, 0.7); }
+});
+['pointerup', 'pointercancel'].forEach(n => addEventListener(n, e => { if (e.pointerType !== 'mouse') drag = null; }));
 addEventListener('resize', () => { if (RENDER) return; VW = innerWidth; VH = innerHeight; resizeAll(); camera.aspect = VW / VH; camera.fov = VW < VH ? 62 : 50; camera.updateProjectionMatrix(); setSparkPx(); });
-if (RENDER || RP.has('debug')) window.__dbg = { scene, camera, renderer, hiker, assets, rocks, cows, ready: () => loaded, time: () => [walkS / SPEED, t, musicTime && musicTime()], tier: () => [renderer.getPixelRatio(), lowTier, +slow.toFixed(4)], seek: s => { walkS = s * SPEED; t = s; }, pause: v => { paused = v; }, step: (fps = 30) => { frame(last + 1000 / fps); }, canvas: () => renderer.domElement };
+if (RENDER || RP.has('debug')) window.__dbg = { scene, camera, renderer, hiker, assets, rocks, cows, ready: () => loaded, time: () => [walkS / SPEED, t, musicTime && musicTime()], look: () => [tx, ty, mx, my, !!drag], tier: () => [renderer.getPixelRatio(), lowTier, +slow.toFixed(4)], seek: s => { walkS = s * SPEED; t = s; }, pause: v => { paused = v; }, step: (fps = 30) => { frame(last + 1000 / fps); }, canvas: () => renderer.domElement };
 
 /* ───────────── sound: lo-fi loop, starts on click; the walk follows the music clock, so steps stay on the beat ───────────── */
 if (!RENDER) {
   const URL_ = 'audio/lofi_loop.m4a', PAD = 0.5,   // the file is the 200 s loop plus 0.5 s of itself on each side; looping inside it avoids codec edge clicks
      btn = document.getElementById('snd');
-  let ac = null, gain = null, src = null, buf = null, el = null, on = false, busy = false, t0 = 0, at = 0;   // el: plain <audio loop>, used if Web Audio cannot decode the file
+  let unlock = null, ac = null, gain = null, src = null, buf = null, el = null, on = false, busy = false, t0 = 0, at = 0;   // el: plain <audio loop>, used if Web Audio cannot decode the file
   const label = () => { btn.textContent = on ? '♪ Turn sound off' : '♪ Turn sound on'; };
-  const sync = () => { const play = on && !paused && !document.hidden; if (ac) play ? ac.resume() : on && ac.suspend(); if (el) play ? el.play().catch(() => {}) : el.pause(); };
+  const sync = () => { const play = on && !paused && !document.hidden; if (unlock) play ? unlock.play().catch(() => {}) : unlock.pause(); if (ac) play ? ac.resume() : on && ac.suspend(); if (el) play ? el.play().catch(() => {}) : el.pause(); };
   const lapTime = () => ((walkS / SPEED) % LAP + LAP) % LAP;
   const start = async quiet => {
     if (location.protocol === 'file:') throw new Error('open the page through a web server');
+    // iPhone: the silent switch mutes Web Audio but not a playing <audio>. A looping silent clip, started inside the tap, puts the page in "playback" mode.
+    if (!quiet) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+      if (!unlock) { unlock = new Audio('data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA=='); unlock.loop = true; unlock.setAttribute('playsinline', ''); } unlock.play().catch(() => {}); }
     if (!quiet) btn.textContent = '♪ Loading…';
     if (!el) try {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
@@ -935,7 +946,7 @@ if (!RENDER) {
     on = true; sync();
   };
   const stop = () => {
-    on = false; if (el) el.pause();
+    on = false; if (el) el.pause(); if (unlock) unlock.pause();
     if (src) { const o = src, g = gain.gain, n = ac.currentTime; src = null; g.cancelScheduledValues(n); g.setValueAtTime(g.value, n); g.linearRampToValueAtTime(0, n + 0.4); o.stop(n + 0.45); }
   };
   btn.addEventListener('click', async e => {
@@ -1006,6 +1017,8 @@ function frame(now) {
     walkS += SPEED * dt * k;
   }
   t += dt;
+  if (!drag && !matchMedia('(hover: hover)').matches) { const k = Math.exp(-dt * 0.7); tx *= k; ty *= k; }   // finger lifted: drift back to centre
+  mx += (tx - mx) * (1 - Math.exp(-dt * 9)); my += (ty - my) * (1 - Math.exp(-dt * 9));
   const hz = -walkS, hx = pathX(hz), hy = height(hx, hz);
   const fx = pathX(hz - 1.5) - pathX(hz);
   const yaw = Math.atan2(-fx, 1.5);
