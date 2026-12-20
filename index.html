@@ -18,19 +18,23 @@
 
   #snd{position:fixed;right:18px;bottom:14px;padding:9px 16px;border-radius:20px;border:1px solid rgba(255,235,220,.5);background:rgba(40,20,30,.45);color:#fff2e8;font:13px system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(6px);z-index:5}
   @media (hover:none){.hint{display:none}}
+  .foot{position:fixed;left:20px;bottom:24px;display:flex;gap:18px;align-items:baseline;font:12px/1.4 system-ui,sans-serif;letter-spacing:.04em;color:rgba(255,242,232,.85);text-shadow:0 1px 4px rgba(0,0,0,.35);z-index:5}
+  .foot a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-color:rgba(255,242,232,.45)}
+  .foot a:hover{text-decoration-color:#fff2e8;color:#fff}
+  .foot a:focus-visible{outline:2px solid #fff2e8;outline-offset:3px;border-radius:3px}
   #snd:focus-visible{outline:2px solid #fff2e8;outline-offset:2px}
   #snd:hover{background:rgba(40,20,30,.65)}
   html,body{margin:0;height:100%;overscroll-behavior:none;background:#f0b690;overflow:hidden}
   canvas{display:block;width:100%;height:100%;touch-action:none}
   .vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 55%,transparent 58%,rgba(70,24,70,.26) 100%)}
-  .hint{position:fixed;left:18px;bottom:14px;font:12px/1.4 system-ui,sans-serif;color:rgba(255,242,232,.85);text-shadow:0 1px 4px rgba(0,0,0,.35);letter-spacing:.04em;pointer-events:none}
+  .hint{pointer-events:none}
   .err{position:fixed;inset:0;z-index:30;background:#f0b690;display:none;align-items:center;justify-content:center;font:16px system-ui;color:#4a2a2a;padding:24px;text-align:center}
 </style>
 </head>
 <body>
 <div id="loader" role="status" aria-live="polite"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28.0" cy="6.0" r="3.40" opacity="1.00"/><circle cx="43.6" cy="12.4" r="3.14" opacity="0.89"/><circle cx="50.0" cy="28.0" r="2.88" opacity="0.77"/><circle cx="43.6" cy="43.6" r="2.62" opacity="0.66"/><circle cx="28.0" cy="50.0" r="2.36" opacity="0.54"/><circle cx="12.4" cy="43.6" r="2.10" opacity="0.42"/><circle cx="6.0" cy="28.0" r="1.84" opacity="0.31"/><circle cx="12.4" cy="12.4" r="1.58" opacity="0.19"/></svg><div>Loading scene…</div></div>
 <div class="vig"></div>
-<div class="hint">Space — pause · mouse — tilt camera</div>
+<div class="foot"><span>made by <a href="https://heykatya.substack.com/?utm_source=camino&amp;utm_medium=website&amp;utm_campaign=made_by" target="_blank" rel="noopener">katya</a></span><span class="hint">Space — pause · mouse — tilt camera</span></div>
 <button id="snd" type="button">♪ Turn sound on</button>
 <div class="err" id="err"></div>
 <script type="importmap">{"imports":{"three":"./three.module.min.js","three/addons/":"./addons/"}}</script>
@@ -748,18 +752,51 @@ const nearCow = (x, z0, d) => cows.some(c => { let dz = Math.abs(c.userData.z0 -
     const fbx = new FBXLoader(manager);
     const [proto, aEat, aIdle] = await Promise.all(['SK_Cow', 'A_Cow_Eating_01', 'A_Cow_Idle_01'].map(n => fbx.loadAsync('models/cow/' + n + '.fbx')));
     const nor = texLoader.load('models/cow/cow_normal.jpg');
-    const mk = c => new THREE.MeshStandardMaterial({ normalMap: nor, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.85, color: c, emissive: new THREE.Color(0x1c130c), emissiveIntensity: 0.45 });
-    const mats = [0x8f6a48, 0xa17a52, 0x7d5a3c, 0xb08a60, 0x6c4c33, 0xb89468].map(mk), mat = mats[0];
+    // plain brown coat (no spots); the natural markings are vertex colours that multiply the coat: dark face, legs and tail tuft, pale muzzle and belly, horns, hooves
+    const mk = c => { const m = new THREE.MeshStandardMaterial({ normalMap: nor, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.85, color: c, vertexColors: true, emissive: new THREE.Color(0x1c130c), emissiveIntensity: 0.45 });
+      m.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `
+        { vec3 up = normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz);                 // low sun behind the cow: a warm edge on the back and head
+          float rim = pow(1. - clamp(dot(normal, normalize(vViewPosition)), 0., 1.), 2.6) * smoothstep(-.35, .7, dot(normal, up));
+          outgoingLight += vec3(1., .60, .32) * rim * .75; }
+        #include <opaque_fragment>`); };
+      return m; };
+    const mats = [0x946c48, 0xa57d54, 0x83603f, 0xb28c62, 0x765439, 0xb89468].map(mk), mat = mats[0];
+    const paint = g => {
+      const p = g.attributes.position, n = g.attributes.normal, col = new Float32Array(p.count * 3), ss = THREE.MathUtils.smoothstep, c = [0, 0, 0];
+      const mix = (r, gg, b, k) => { c[0] += (r - c[0]) * k; c[1] += (gg - c[1]) * k; c[2] += (b - c[2]) * k; };
+      for (let i = 0; i < p.count; i++) {
+        const x = Math.abs(p.getX(i)), y = p.getY(i), z = p.getZ(i); c[0] = c[1] = c[2] = 1;
+        const body = ss(z, -0.5, -0.38) * (1 - ss(z, 0.42, 0.6));
+        mix(0.72, 0.68, 0.66, ss(y, 0.68, 0.84) * body * 0.7);                              // darker back
+        mix(1.65, 1.75, 1.85, (1 - ss(y, 0.40, 0.60)) * ss(y, 0.27, 0.34) * body * (0.35 + 0.65 * ss(-n.getY(i), -0.1, 0.6)));   // pale belly
+        mix(0.36, 0.32, 0.32, 1 - ss(y, 0.08, 0.32));                                       // dark lower legs
+        mix(0.10, 0.09, 0.09, 1 - ss(y, 0.035, 0.055));                                     // hooves
+        if (y > 0.27 && y < 0.40 && z < -0.14 && z > -0.36 && x < 0.085) mix(2.0, 1.65, 1.55, 0.9);   // udder
+        mix(0.36, 0.32, 0.32, ss(z, 0.52, 0.70) * ss(y, 0.5, 0.58));                        // dark face
+        mix(1.9, 1.95, 2.0, ss(z, 0.785, 0.815) * (1 - ss(z, 0.85, 0.862)));                // pale ring round the muzzle
+        mix(0.16, 0.14, 0.15, ss(z, 0.855, 0.872));                                         // nose
+        if (y > 0.835 && z > 0.6 && x > 0.03) { if (x > 0.095 && y < 0.865 && z < 0.70) mix(0.55, 0.48, 0.45, 1); else mix(2.3, 2.45, 2.5, ss(y, 0.845, 0.862)); }   // ears, horns
+        mix(0.22, 0.19, 0.19, (1 - ss(z, -1.0, -0.93)));                                    // tail tuft
+        col.set(c, i * 3);
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    };
+    proto.traverse(o => { if (o.isMesh) paint(o.geometry); });
     proto.traverse(o => { if (o.isMesh) { o.material = mat; o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
     const box = new THREE.Box3().setFromObject(proto), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
     assets.cow = { size: size.toArray(), min: box.min.toArray(), clips: [aEat, aIdle].map(a => a.animations.map(c => c.name + ':' + c.duration.toFixed(1))) };
-    const dim = Math.max(size.x, size.y, size.z), f = 2.3 / dim;
+    const dim = Math.max(size.x, size.y, size.z), f = 2.85 / dim;
     const clips = [aEat.animations[0], aIdle.animations[0]];
     cows.forEach((old, i) => {
       const m = SkeletonUtils.clone(proto); m.scale.setScalar(f * (0.92 + rnd() * 0.16));
       m.traverse(o => { if (o.isMesh) o.material = mats[i % mats.length]; });
       const g = new THREE.Group(); g.add(m); g.position.copy(old.position); g.rotation.y = old.rotation.y; g.userData.z0 = old.userData.z0;
-      const mixer = new THREE.AnimationMixer(m), act = mixer.clipAction(i % 3 === 2 ? clips[1] : clips[0]), d = act.getClip().duration;
+      const near = g.position.x - pathX(g.userData.z0);
+      if (near < 6.5) {                                                                    // close to the fence: stand side-on, head slightly towards the viewer
+        g.rotation.y = (Math.sin(old.rotation.y) >= 0 ? 1 : -1) * (1.3 + 0.3 * Math.cos(old.rotation.y));
+        g.position.x = Math.max(g.position.x, pathX(g.userData.z0) + FENCE_OFF + 1.7); g.position.y = height(g.position.x, g.userData.z0);
+      }
+      const mixer = new THREE.AnimationMixer(m), act = mixer.clipAction(i % 3 === 2 || (near < 6.5 && i % 2) ? clips[1] : clips[0]), d = act.getClip().duration;
       act.timeScale = d * Math.round(LAP / d) / LAP; act.time = rnd() * d; act.play();   // whole number of clip loops per lap
       mixers.push(mixer);
       scene.remove(old); scene.add(g); cows[i] = g;
@@ -902,7 +939,7 @@ let slow = 0.016, camX = 0, camY = 3, yawS = 0, mx = 0, my = 0;
 addEventListener('keydown', e => { if (e.code !== 'Space' || e.target.id === 'snd') return; e.preventDefault(); if (!e.repeat) { paused = !paused; dispatchEvent(new Event('walkpause')); } });
 let tx = 0, ty = 0, drag = null;     // look target: mouse moves it within +-0.5, a finger drag reaches further (+-1.1 across, +-0.7 up/down) and springs back on release
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-addEventListener('pointerdown', e => { if (RENDER || e.pointerType === 'mouse' || e.target.id === 'snd') return; drag = { x: e.clientX, y: e.clientY, mx: tx, my: ty }; });
+addEventListener('pointerdown', e => { if (RENDER || e.pointerType === 'mouse' || e.target.id === 'snd' || e.target.closest('a')) return; drag = { x: e.clientX, y: e.clientY, mx: tx, my: ty }; });
 addEventListener('pointermove', e => {
   if (RENDER) return;
   if (e.pointerType === 'mouse') { tx = e.clientX / innerWidth - 0.5; ty = e.clientY / innerHeight - 0.5; }
